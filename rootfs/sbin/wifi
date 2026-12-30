@@ -1,0 +1,149 @@
+#!/bin/sh
+# WPA2-AES only: WEP, WPA1 and TKIP are deliberately not offered.
+# The wlc sequence follows OpenWrt's broadcom.sh for a single access point.
+. /etc/common.sh
+
+die() { logger -s -t wifi "$*"; exit 1; }
+
+down() {
+	[ -e $WLPROC ] || return
+	wlc ifname wl0 stdin <<E
+down
+vif 0
+enabled 0
+radio 0
+E
+	brctl delif br-lan wl0 2>/dev/null
+	brctl delif br-trap wl0 2>/dev/null
+	ifconfig wl0 0.0.0.0 down 2>/dev/null
+}
+
+check() {
+	[ -n "$WIFI_SSID" ] && [ ${#WIFI_SSID} -le 32 ] || die "WIFI_SSID must have 1-32 characters"
+	case "$WIFI_SECURITY" in
+		psk2)
+			[ ${#WIFI_KEY} -ge 12 ] && [ ${#WIFI_KEY} -le 63 ] || die "WIFI_KEY must have 12-63 characters"
+			AUTH=128 EAP=0 ;;
+		eap)
+			[ -n "$RADIUS_IP" ] && [ -n "$RADIUS_SECRET" ] || die "eap needs RADIUS_IP and RADIUS_SECRET"
+			AUTH=64 EAP=1 ;;
+		*) die "WIFI_SECURITY must be psk2 or eap; refusing to start an insecure network" ;;
+	esac
+}
+
+case "$1" in
+	down) down ;;
+	up)
+		down
+		[ "$WIFI" = 1 ] || exit 0
+		(check) || exit 1
+		check
+		# The driver takes about 1 MB of RAM, so it is loaded only when used.
+		[ -e $WLPROC ] || insmod /lib/modules/wl.o
+		[ -e $WLPROC ] || die "no Wi-Fi hardware found"
+		wlc ifname wl0 stdin <<E
+down
+gmode 1
+apsta 0
+ap 1
+infra 1
+802.11d 0
+802.11h 0
+wme 0
+rxant 3
+txant 3
+fragthresh 2346
+rtsthresh 2347
+monitor 0
+passive 0
+radio 1
+macfilter 0
+maclist none
+wds none
+${WIFI_COUNTRY:+country $WIFI_COUNTRY}
+channel ${WIFI_CHANNEL:-6}
+maxassoc 16
+slottime -1
+vif 0
+closed ${WIFI_HIDDEN:-0}
+ap_isolate 1
+allow_mode 0
+up
+vif 0
+vlan_mode 0
+ssid $WIFI_SSID
+enabled 1
+E
+		# Encryption first, then an address or the bridge.
+		ifconfig wl0 0.0.0.0 up
+		wlc ifname wl0 stdin <<E
+vif 0
+wsec 4
+wpa_auth $AUTH
+wsec_restrict 1
+eap_restrict $EAP
+ssid $WIFI_SSID
+E
+		if [ $GUEST = 1 ]; then ifconfig wl0 $GUEST_IP netmask $GUEST_MASK
+		else brctl addif br-lan wl0; fi
+		;;
+	auth)	# run by init: the WPA2 authenticator, in the foreground
+		check || { sleep 60; exit 1; }
+		[ $GUEST = 1 ] && br= || br="-l br-lan"
+		if [ "$WIFI_SECURITY" = eap ]; then
+			set -- -r "$RADIUS_SECRET" -h "$RADIUS_IP" -p "${RADIUS_PORT:-1812}"
+		else
+			set -- -k "$WIFI_KEY"
+		fi
+		exec nas -P /tmp/run/nas.pid -H 34954 $br -i wl0 -A -m $AUTH -w 4 -s "$WIFI_SSID" -g 3600 "$@" ;;
+	trap)	# Open, UNENCRYPTED honeypot SSID bridged into the trap network.
+		# Deliberately insecure: it is bait on an air-gapped research network.
+		# UNTESTED on hardware (no radio in the emulator).
+		down
+		[ "$HP_WIFI" = 1 ] || exit 0
+		[ -n "$HP_WIFI_SSID" ] && [ ${#HP_WIFI_SSID} -le 32 ] || die "HP_WIFI needs HP_WIFI_SSID (1-32 chars)"
+		[ -e $WLPROC ] || insmod /lib/modules/wl.o
+		[ -e $WLPROC ] || die "no Wi-Fi hardware found"
+		wlc ifname wl0 stdin <<E
+down
+gmode 1
+apsta 0
+ap 1
+infra 1
+802.11d 0
+802.11h 0
+wme 0
+monitor 0
+passive 0
+radio 1
+macfilter 0
+maclist none
+wds none
+${WIFI_COUNTRY:+country $WIFI_COUNTRY}
+channel ${WIFI_CHANNEL:-6}
+maxassoc 16
+vif 0
+closed 0
+ap_isolate 1
+up
+vif 0
+vlan_mode 0
+ssid $HP_WIFI_SSID
+enabled 1
+E
+		ifconfig wl0 0.0.0.0 up
+		wlc ifname wl0 stdin <<E
+vif 0
+wsec 0
+wpa_auth 0
+ssid $HP_WIFI_SSID
+E
+		brctl addif $TRAP_IF wl0
+		;;
+	toggle)
+		if grep -q '^WIFI=1' /tmp/cfg/router.conf; then n=0; else n=1; fi
+		sed -i "s/^WIFI=[01]/WIFI=$n/" /tmp/cfg/router.conf
+		apply ;;
+	clients) wlc ifname wl0 assoclist ;;
+	*) echo "usage: wifi up|down|trap|toggle|clients" ;;
+esac

@@ -1,0 +1,74 @@
+#!/bin/sh
+# Turn /tmp/cfg/router.conf into a running configuration.
+#   apply          after editing settings
+#   apply boot     called by preinit, before init starts the services
+. /etc/common.sh
+
+fw closed        # nothing passes while interfaces are being changed
+hostname "$HOSTNAME"
+echo "127.0.0.1 localhost
+$LAN_IP $HOSTNAME" > /tmp/hosts
+
+ifconfig lo 127.0.0.1 up
+[ "$1" = boot ] || { killall udhcpc; ifconfig wl0 down; }  2>/dev/null
+
+if [ -d $SWITCH ]; then
+	# Port layout as recorded by the bootloader; port 5 is the CPU.
+	p0=$(nvram get vlan0ports) p1=$(nvram get vlan1ports)
+	p0=${p0:-1 2 3 4 5} p1=${p1:-0 5}
+	p0=${p0%\*} p1=${p1%\*}
+	echo 1 > $SWITCH/reset
+	echo 1 > $SWITCH/enable_vlan
+	for v in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+		[ -f $SWITCH/vlan/$v/ports ] && echo > $SWITCH/vlan/$v/ports
+	done
+	echo "$p0*" > $SWITCH/vlan/0/ports
+	echo "$p1" > $SWITCH/vlan/1/ports
+	ifconfig eth0 up
+	vconfig set_name_type DEV_PLUS_VID_NO_PAD >/dev/null
+	for v in 0 1; do ifconfig eth0.$v >/dev/null 2>&1 || vconfig add eth0 $v >/dev/null; done
+fi
+
+ifconfig br-lan >/dev/null 2>&1 || { brctl addbr br-lan; brctl setfd br-lan 0; brctl stp br-lan off; }
+ifconfig $LAN_IF 0.0.0.0 up
+brctl addif br-lan $LAN_IF 2>/dev/null
+ifconfig br-lan $LAN_IP netmask $LAN_MASK up
+: > /tmp/resolv.wan
+for s in $DNS_SERVERS; do echo "nameserver $s"; done > /tmp/resolv.wan
+
+if [ "$MODE" = honeypot ]; then
+	# Air-gapped trap bridge: the WAN jack, and optionally an open Wi-Fi SSID.
+	# No default route, so even a misconfiguration cannot reach the internet.
+	mkdir -p /tmp/honeypot
+	brctl delif br-lan $WAN_IF 2>/dev/null
+	ifconfig $TRAP_IF >/dev/null 2>&1 || { brctl addbr $TRAP_IF; brctl setfd $TRAP_IF 0; brctl stp $TRAP_IF off; }
+	ifconfig $WAN_IF 0.0.0.0 up
+	brctl addif $TRAP_IF $WAN_IF 2>/dev/null
+	ifconfig $TRAP_IF $HP_TRAP_IP netmask $HP_TRAP_MASK up
+	route del default 2>/dev/null
+	: > /tmp/resolv.conf
+elif [ "$MODE" = ap ]; then
+	ifconfig $WAN_IF 0.0.0.0 up && brctl addif br-lan $WAN_IF 2>/dev/null
+	route del default 2>/dev/null
+	[ -n "$LAN_GATEWAY" ] && route add default gw $LAN_GATEWAY
+	for s in $LAN_DNS; do echo "nameserver $s"; done > /tmp/resolv.conf
+else
+	brctl delif br-lan $WAN_IF 2>/dev/null
+	echo "nameserver 127.0.0.1" > /tmp/resolv.conf
+	ifconfig $WAN_IF 0.0.0.0 up
+	if [ "$WAN_PROTO" = static ]; then
+		ifconfig $WAN_IF $WAN_IP netmask $WAN_MASK
+		route del default 2>/dev/null
+		route add default gw $WAN_GATEWAY
+	fi
+fi
+
+if [ "$MODE" = honeypot ]; then wifi trap; else wifi up; fi
+services
+fw open
+[ "$1" = boot ] || {
+	kill -HUP 1                       # init rereads the service list
+	killall dnsmasq nas 2>/dev/null   # init restarts them with new settings
+	echo "Applied. Run 'cfg save' to keep this across reboots."
+}
+exit 0

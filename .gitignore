@@ -1,0 +1,29 @@
+# ---------------------------------------------------------------------------
+# Build outputs. These are reproducible from source, AND the firmware images
+# embed the router's private SSH host key, so they must never be committed.
+# ---------------------------------------------------------------------------
+out/
+baseline/out/
+
+# Firmware images and key material, ignored by pattern as a second line of
+# defense wherever they might appear in the tree.
+*.trx
+*.bin
+host_key
+seed
+*seed*
+*_ed25519
+*_rsa
+*_ecdsa
+*.pem
+*.key
+!*.pub
+
+# Python / editor / OS cruft
+__pycache__/
+*.pyc
+*.pyo
+*.swp
+*~
+.DS_Store
+Thumbs.db

@@ -1,0 +1,77 @@
+Linux 2.4 has neither F_DUPFD_CLOEXEC nor O_CLOEXEC, although the C library
+defines them: take the shell's fallback for old systems.
+Linux 2.4 loses SIGCHLD in init's sigtimedwait(), so nothing was restarted.
+Linux 2.4 has no ppoll() either. Poll in short slices so a signal that arrives just
+before the call is still noticed within 200 ms.
+--- a/libbb/poll_with_signals.c
++++ b/libbb/poll_with_signals.c
+@@ -22,27 +22,17 @@
+  */
+ int FAST_FUNC check_got_signal_and_poll(struct pollfd pfd[1], int timeout)
+ {
+-	int n;
+-	struct timespec tv;
+-	sigset_t orig_mask;
++	int n, slice;
+ 
+-	if (bb_got_signal) /* optimization */
+-		goto eintr;
+-
+-	if (timeout >= 0) {
+-		tv.tv_sec = timeout / 1000;
+-		tv.tv_nsec = (timeout % 1000) * 1000000;
+-	}
+-	/* test bb_got_signal, then poll(), atomically wrt signals */
+-	sigfillset(&orig_mask);
+-	sigprocmask2(SIG_BLOCK, &orig_mask);
+-	if (bb_got_signal) {
+-		sigprocmask2(SIG_SETMASK, &orig_mask);
+- eintr:
+-		errno = EINTR; /* inform the caller that we got a signal */
+-		return -1;
+-	}
+-	n = ppoll(pfd, 1, timeout >= 0 ? &tv : NULL, &orig_mask);
+-	sigprocmask2(SIG_SETMASK, &orig_mask);
++	do {
++		if (bb_got_signal) {
++			errno = EINTR; /* inform the caller that we got a signal */
++			return -1;
++		}
++		slice = (timeout >= 0 && timeout < 200) ? timeout : 200;
++		n = poll(pfd, 1, slice);
++		if (timeout >= 0)
++			timeout -= slice;
++	} while (n == 0 && timeout != 0);
+ 	return n;
+ }
+--- a/shell/ash.c
++++ b/shell/ash.c
+@@ -312,12 +312,10 @@
+ # define IF_NOT_FEATURE_SH_STANDALONE(...) __VA_ARGS__
+ #endif
+ 
+-#ifndef F_DUPFD_CLOEXEC
+-# define F_DUPFD_CLOEXEC F_DUPFD
+-#endif
+-#ifndef O_CLOEXEC
+-# define O_CLOEXEC 0
+-#endif
++#undef F_DUPFD_CLOEXEC
++#define F_DUPFD_CLOEXEC F_DUPFD
++#undef O_CLOEXEC
++#define O_CLOEXEC 0
+ #ifndef PIPE_BUF
+ # define PIPE_BUF 4096           /* amount of buffering in a pipe */
+ #endif
+--- a/init/init.c
++++ b/init/init.c
+@@ -1058,6 +1058,9 @@
+ 	sigaddset(&G.delayed_sigset, SIGHUP);  /* reread /etc/inittab */
+ #endif
+ 	sigaddset(&G.delayed_sigset, SIGCHLD); /* make sigtimedwait() exit on SIGCHLD */
++	/* Linux 2.4 drops an ignored signal even inside sigtimedwait(); any
++	 * handler prevents that. It never runs, since SIGCHLD stays blocked. */
++	signal(SIGCHLD, record_signo);
+ 	sigprocmask(SIG_BLOCK, &G.delayed_sigset, NULL);
+ 
+ #if DEBUG_SEGV_HANDLER

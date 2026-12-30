@@ -1,0 +1,51 @@
+#!/bin/sh
+# First process. The root filesystem is read-only squashfs; everything that
+# changes lives in /tmp (RAM). Settings come from /etc/cfg, then from flash.
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+mount -t proc proc /proc
+mount -t tmpfs -o nosuid,nodev,size=2560k,mode=755 tmpfs /tmp
+mkdir -p /dev/pts /tmp/run /tmp/log
+mount -t devpts devpts /dev/pts
+exec </dev/console >/dev/console 2>&1
+umask 077
+
+mod() { [ -f /lib/modules/$1.o ] && insmod /lib/modules/$1.o; }
+led() { [ -e /proc/diag/led/$1 ] && echo $2 > /proc/diag/led/$1; }
+
+cp -r /etc/cfg /tmp/cfg
+
+# Pressing reset while the power LED blinks boots with built-in settings.
+echo /sbin/hotplug > /proc/sys/kernel/hotplug
+: > /tmp/.booting
+mod diag
+led power f; led dmz 1
+[ -d /proc/diag ] && { echo "Press reset now to ignore saved settings"; sleep 3; }
+if [ -e /tmp/.defaults ]; then
+	echo "Using built-in settings"
+else
+	cfg load
+fi
+rm -f /tmp/.booting
+
+# There is little boot-time randomness: mix in the seed kept with the settings.
+{ cat /tmp/cfg/seed; nvram show; cat /proc/interrupts /proc/uptime; } > /dev/urandom 2>/dev/null
+
+mod switch-core && mod switch-robo
+for m in ip_tables ip_conntrack iptable_filter iptable_nat ipt_state \
+	ipt_MASQUERADE ipt_REJECT ipt_TCPMSS ipt_limit; do mod $m; done
+
+# Boards converted from VxWorks can carry Broadcom's default Wi-Fi address,
+# which would clash between routers. Derive one from the Ethernet address.
+if [ "$(nvram get il0macaddr 2>/dev/null)" = 00:90:4c:5f:00:2a ]; then
+	mac=$(nvram get et0macaddr)
+	nvram set il0macaddr=${mac%:*}:$(printf %02x $(( (0x${mac##*:} + 2) & 255 )))
+fi
+# Keep CFE's TFTP window open: it is the recovery path after a bad flash.
+[ "$(nvram get boot_wait 2>/dev/null)" = on ] || {
+	nvram set boot_wait=on && nvram commit
+} 2>/dev/null
+
+sysctl -p /etc/sysctl.conf >/dev/null 2>&1
+apply boot
+led power 1; led dmz 0
+exec /sbin/init

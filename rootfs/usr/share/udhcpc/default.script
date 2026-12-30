@@ -1,0 +1,19 @@
+#!/bin/sh
+# WAN lease handling. Values come from the network: always quoted, never eval'd.
+. /etc/common.sh
+case "$1" in
+	deconfig)
+		ifconfig "$interface" 0.0.0.0 ;;
+	bound|renew)
+		ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}"
+		while route del default 2>/dev/null; do :; done
+		for r in $router; do route add default gw "$r" dev "$interface"; break; done
+		if [ -z "$DNS_SERVERS" ]; then
+			for s in $dns; do echo "nameserver $s"; done > /tmp/resolv.new
+			chmod 644 /tmp/resolv.new; mv /tmp/resolv.new /tmp/resolv.wan
+		fi
+		killall ntpd 2>/dev/null
+		[ -n "$NTP_SERVER" ] && { ntpd -n -q -p "$NTP_SERVER" >/dev/null 2>&1 & }
+		logger -t wan "address $ip, gateway $router" ;;
+esac
+exit 0

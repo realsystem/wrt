@@ -1,0 +1,150 @@
+--- a/ipc/sem.c	2010-02-01 13:04:46.000000000 -0800
++++ b/ipc/sem.c	2010-12-18 07:29:59.000000000 -0800
+@@ -423,6 +423,8 @@
+ 	    {
+ 		struct semid_ds out;
+ 
++		memset(&out, 0, sizeof(out));
++
+ 		ipc64_perm_to_ipc_perm(&in->sem_perm, &out.sem_perm);
+ 
+ 		out.sem_otime	= in->sem_otime;
+--- a/ipc/shm.c	2010-02-01 13:04:46.000000000 -0800
++++ b/ipc/shm.c	2010-12-18 07:29:59.000000000 -0800
+@@ -268,6 +268,7 @@
+ 	    {
+ 		struct shmid_ds out;
+ 
++		memset(&out, 0, sizeof(out));
+ 		ipc64_perm_to_ipc_perm(&in->shm_perm, &out.shm_perm);
+ 		out.shm_segsz	= in->shm_segsz;
+ 		out.shm_atime	= in->shm_atime;
+--- a/kernel/exit.c	2010-02-01 13:04:46.000000000 -0800
++++ b/kernel/exit.c	2010-12-18 07:29:59.000000000 -0800
+@@ -431,6 +431,16 @@
+ 		panic("Attempted to kill the idle task!");
+ 	if (tsk->pid == 1)
+ 		panic("Attempted to kill init!");
++
++	/*
++	 * If do_exit is called because this processes oopsed, it's possible
++	 * that get_fs() was left as KERNEL_DS, so reset it to USER_DS before
++	 * continuing. Amongst other possible reasons, this is to prevent
++	 * mm_release()->clear_child_tid() from writing to a user-controlled
++	 * kernel address.
++	 */
++	set_fs(USER_DS);
++
+ 	tsk->flags |= PF_EXITING;
+ 	del_timer_sync(&tsk->real_timer);
+ 
+--- a/kernel/ksyms.c	2010-02-01 13:04:46.000000000 -0800
++++ b/kernel/ksyms.c	2010-12-18 07:29:59.000000000 -0800
+@@ -287,6 +287,7 @@
+ EXPORT_SYMBOL(page_readlink);
+ EXPORT_SYMBOL(page_follow_link);
+ EXPORT_SYMBOL(page_symlink_inode_operations);
++EXPORT_SYMBOL(__block_symlink);
+ EXPORT_SYMBOL(block_symlink);
+ EXPORT_SYMBOL(vfs_readdir);
+ EXPORT_SYMBOL(__get_lease);
+--- a/fs/buffer.c	2010-02-01 13:04:46.000000000 -0800
++++ b/fs/buffer.c	2010-12-18 07:29:59.000000000 -0800
+@@ -2479,10 +2479,11 @@
+ 	return 0;
+ }
+ 
+-int block_symlink(struct inode *inode, const char *symname, int len)
++int __block_symlink(struct inode *inode, const char *symname, int len,
++                    unsigned int gfp_mask)
+ {
+ 	struct address_space *mapping = inode->i_mapping;
+-	struct page *page = grab_cache_page(mapping, 0);
++	struct page *page = find_or_create_page(mapping, 0, gfp_mask);
+ 	int err = -ENOMEM;
+ 	char *kaddr;
+ 
+@@ -2515,6 +2516,11 @@
+ 	return err;
+ }
+ 
++int block_symlink(struct inode *inode, const char *symname, int len)
++{
++	return __block_symlink(inode, symname, len, inode->i_mapping->gfp_mask);
++}
++
+ static inline void link_dev_buffers(struct page * page, struct buffer_head *head)
+ {
+ 	struct buffer_head *bh, *tail;
+--- a/include/linux/fs.h	2010-02-01 13:04:46.000000000 -0800
++++ b/include/linux/fs.h	2010-12-18 07:29:59.000000000 -0800
+@@ -1499,6 +1499,7 @@
+ extern int discard_bh_page(struct page *, unsigned long, int);
+ #define block_flushpage(page, offset) discard_bh_page(page, offset, 1)
+ #define block_invalidate_page(page) discard_bh_page(page, 0, 0)
++extern int __block_symlink(struct inode *, const char *, int, unsigned int);
+ extern int block_symlink(struct inode *, const char *, int);
+ extern int block_write_full_page(struct page*, get_block_t*);
+ extern int block_read_full_page(struct page*, get_block_t*);
+--- a/include/net/neighbour.h	2010-02-01 13:04:46.000000000 -0800
++++ b/include/net/neighbour.h	2010-12-18 07:29:59.000000000 -0800
+@@ -192,6 +192,7 @@
+ };
+ 
+ extern void			neigh_table_init(struct neigh_table *tbl);
++extern void			neigh_table_init_no_netlink(struct neigh_table *tbl);
+ extern int			neigh_table_clear(struct neigh_table *tbl);
+ extern struct neighbour *	neigh_lookup(struct neigh_table *tbl,
+ 					     const void *pkey,
+--- a/net/core/neighbour.c	2010-02-01 13:04:46.000000000 -0800
++++ b/net/core/neighbour.c	2010-12-18 07:29:59.000000000 -0800
+@@ -1248,7 +1248,7 @@
+ }
+ 
+ 
+-void neigh_table_init(struct neigh_table *tbl)
++void neigh_table_init_no_netlink(struct neigh_table *tbl)
+ {
+ 	unsigned long now = jiffies;
+ 	unsigned long phsize;
+@@ -1302,10 +1302,28 @@
+ 
+ 	tbl->last_flush = now;
+ 	tbl->last_rand = now + tbl->parms.reachable_time*20;
++}
++EXPORT_SYMBOL(neigh_table_init_no_netlink);
++
++void neigh_table_init(struct neigh_table *tbl)
++{
++	struct neigh_table *tmp;
++
++	neigh_table_init_no_netlink(tbl);
+ 	write_lock(&neigh_tbl_lock);
+-	tbl->next = neigh_tables;
+-	neigh_tables = tbl;
++	for (tmp = neigh_tables; tmp; tmp = tmp->next) {
++		if (tmp->family == tbl->family)
++		break;
++	}
++	tbl->next       = neigh_tables;
++	neigh_tables    = tbl;
+ 	write_unlock(&neigh_tbl_lock);
++
++	if (unlikely(tmp)) {
++		printk(KERN_ERR "NEIGH: Registering multiple tables for "
++			"family %d\n", tbl->family);
++		dump_stack();
++	}
+ }
+ 
+ int neigh_table_clear(struct neigh_table *tbl)
+--- a/net/packet/af_packet.c	2010-02-01 13:04:46.000000000 -0800
++++ b/net/packet/af_packet.c	2010-12-18 07:29:59.000000000 -0800
+@@ -1147,6 +1147,7 @@
+ 	sll->sll_family = AF_PACKET;
+ 	sll->sll_ifindex = sk->protinfo.af_packet->ifindex;
+ 	sll->sll_protocol = sk->num;
++	sll->sll_pkttype = 0;
+ 	dev = dev_get_by_index(sk->protinfo.af_packet->ifindex);
+ 	if (dev) {
+ 		sll->sll_hatype = dev->type;

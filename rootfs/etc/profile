@@ -1,0 +1,3 @@
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+PS1="wrt54g:\w# "
+echo "Settings: vi /tmp/cfg/router.conf, then: apply, cfg save.  Overview: status"

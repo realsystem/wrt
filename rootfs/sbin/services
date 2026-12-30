@@ -1,0 +1,71 @@
+#!/bin/sh
+# Write the service list. init restarts anything that exits, so a daemon
+# killed for lack of memory comes back.
+. /etc/common.sh
+
+{
+	echo "::respawn:/usr/sbin/dropbear -F -l br-lan -p 22 -D /tmp/cfg/ssh -r /tmp/cfg/ssh/host_key -P /tmp/run/dropbear.pid"
+	echo "::respawn:/sbin/syslogd -n -C16"
+	if [ "$MODE" = honeypot ]; then
+		echo "::respawn:/usr/sbin/dnsmasq -k -C /tmp/dnsmasq.conf"
+		echo "::respawn:/usr/sbin/hpd -a $HP_TRAP_IP -l /tmp/honeypot/events.log -m ${HP_MAXLOG:-262144} $HP_PORTS"
+	elif [ "$MODE" != ap ]; then
+		echo "::respawn:/usr/sbin/dnsmasq -k -C /tmp/dnsmasq.conf"
+		[ "$WAN_PROTO" = dhcp ] &&
+			echo "::respawn:/sbin/udhcpc -f -i $WAN_IF -t 5 -T 3 -A 20 -x hostname:$HOSTNAME -s /usr/share/udhcpc/default.script -S"
+	fi
+	[ "$MODE" != honeypot ] && [ "$WIFI" = 1 ] && [ -e $WLPROC ] && echo "::respawn:/sbin/wifi auth"
+	echo "tts/0::askfirst:-/bin/sh"
+	echo "::ctrlaltdel:/sbin/reboot"
+	echo "::restart:/sbin/init"
+} > /tmp/inittab
+
+if [ "$MODE" = honeypot ]; then
+	# Trap DNS: hand out an address, then answer every name with the trap
+	# itself, so whatever host the attacker aims at lands on hpd's listeners.
+	cat <<E
+no-resolv
+no-hosts
+user=nobody
+bind-interfaces
+interface=$TRAP_IF
+except-interface=br-lan
+except-interface=lo
+address=/#/$HP_TRAP_IP
+log-queries
+dhcp-authoritative
+dhcp-lease-max=200
+dhcp-leasefile=/tmp/dhcp.leases
+E
+	[ -n "$HP_TRAP_DHCP" ] && echo "dhcp-range=$HP_TRAP_DHCP" || echo "no-dhcp-interface=$TRAP_IF"
+elif [ "$MODE" != ap ]; then
+	cat <<E
+no-hosts
+addn-hosts=/tmp/hosts
+resolv-file=/tmp/resolv.wan
+user=nobody
+bind-interfaces
+interface=lo
+interface=br-lan
+domain-needed
+bogus-priv
+stop-dns-rebind
+rebind-localhost-ok
+filterwin2k
+domain=lan
+local=/lan/
+expand-hosts
+cache-size=150
+dns-forward-max=50
+edns-packet-max=1232
+dhcp-lease-max=50
+dhcp-authoritative
+dhcp-leasefile=/tmp/dhcp.leases
+E
+	[ -n "$DHCP_RANGE" ] && echo "dhcp-range=$DHCP_RANGE" || echo "no-dhcp-interface=br-lan"
+	[ $GUEST = 1 ] && echo "interface=wl0
+dhcp-range=$GUEST_DHCP_RANGE"
+	[ -f /tmp/cfg/dnsmasq.extra ] && cat /tmp/cfg/dnsmasq.extra
+fi > /tmp/dnsmasq.conf
+chmod 644 /tmp/dnsmasq.conf /tmp/resolv.wan /tmp/resolv.conf /tmp/hosts 2>/dev/null
+exit 0

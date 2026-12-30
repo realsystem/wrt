@@ -1,0 +1,8 @@
+#!/bin/sh /etc/rc.common
+# Stock script minus "firstboot switch2jffs": there is no room for JFFS2.
+START=95
+boot() {
+	[ -f /etc/rc.local ] && sh /etc/rc.local
+	. /etc/diag.sh
+	set_state done
+}

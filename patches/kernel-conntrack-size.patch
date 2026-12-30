@@ -1,0 +1,13 @@
+OpenWrt sizes the connection table for 16 MB routers: 5953 buckets in three
+tables cost 140 KB. 1021 buckets and 1021 connections cost 24 KB.
+--- a/net/ipv4/netfilter/ip_conntrack_core.c
++++ b/net/ipv4/netfilter/ip_conntrack_core.c
+@@ -1438,7 +1438,7 @@
+ 	nf_unregister_sockopt(&so_getorigdst);
+ }
+ 
+-static int hashsize = 5953;
++static int hashsize = 1021;
+ MODULE_PARM(hashsize, "i");
+ 
+ int __init ip_conntrack_init(void)

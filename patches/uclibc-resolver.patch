@@ -1,0 +1,63 @@
+Resolver hardening for uClibc 0.9.30.1:
+- CVE-2016-2224/2225: bound name decompression (no endless pointer loops, no
+  reads past the packet buffer, which every caller allocates as PACKETSZ).
+- CVE-2022-30295: random instead of sequential query IDs.
+--- a/libc/inet/resolv.c
++++ b/libc/inet/resolv.c
+@@ -139,6 +139,7 @@
+ #include <stdio.h>
+ #include <signal.h>
+ #include <errno.h>
++#include <fcntl.h>
+ #include <sys/poll.h>
+ #include <sys/socket.h>
+ #include <sys/types.h>
+@@ -432,23 +433,30 @@
+ 	bool measure = 1;
+ 	unsigned total = 0;
+ 	unsigned used = 0;
++	unsigned hops = 0;
+ 
+-	if (!data)
++	if (!data || offset < 0 || offset >= PACKETSZ)
+ 		return -1;
+ 
+ 	while ((l = data[offset++])) {
++		if (offset >= PACKETSZ)
++			return -1;
+ 		if (measure)
+ 			total++;
+ 		if ((l & 0xc0) == (0xc0)) {
+ 			if (measure)
+ 				total++;
++			if (++hops > 64)
++				return -1;
+ 			/* compressed item, redirect */
+ 			offset = ((l & 0x3f) << 8) | data[offset];
++			if (offset >= PACKETSZ)
++				return -1;
+ 			measure = 0;
+ 			continue;
+ 		}
+ 
+-		if ((used + l + 1) >= maxlen)
++		if ((used + l + 1) >= maxlen || offset + l >= PACKETSZ)
+ 			return -1;
+ 
+ 		memcpy(dest + used, data + offset, l);
+@@ -803,6 +811,15 @@
+ 	__UCLIBC_MUTEX_LOCK(mylock);
+ 	local_ns = static_ns % nscount;
+ 	local_id = static_id;
++	{
++		int rfd = open("/dev/urandom", O_RDONLY);
++		if (rfd >= 0) {
++			uint16_t r;
++			if (read(rfd, &r, sizeof(r)) == sizeof(r))
++				local_id = r;
++			close(rfd);
++		}
++	}
+ 	__UCLIBC_MUTEX_UNLOCK(mylock);
+ 
+ 	while (retries < MAX_RETRIES) {

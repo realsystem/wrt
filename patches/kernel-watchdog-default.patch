@@ -1,0 +1,16 @@
+Turn the BCM5354 watchdog on by default (10 s) so a hung kernel resets itself.
+The NVRAM variable "watchdog" (ms, 0 = off) still overrides it.
+--- a/arch/mips/bcm947xx/time.c
++++ b/arch/mips/bcm947xx/time.c
+@@ -62,7 +62,10 @@
+ 	mips_hpt_frequency = hz / 2;
+ 
+ 	/* Set watchdog interval in ms */
+-	watchdog = simple_strtoul(nvram_safe_get("watchdog"), NULL, 0);
++	if (nvram_get("watchdog"))
++		watchdog = simple_strtoul(nvram_safe_get("watchdog"), NULL, 0);
++	else
++		watchdog = 10000;
+ 
+ 	/* Please set the watchdog to 3 sec if it is less than 3 but not equal to 0 */
+ 	if (watchdog > 0) {

@@ -1,0 +1,33 @@
+#!/bin/sh
+# Read the honeypot's capture log.  Management command, used over SSH.
+#   hp              short summary
+#   hp log [N]      last N events (default 40), oldest first
+#   hp watch        follow new events live
+#   hp stats        counts by decoy port and by source address
+#   hp clear        erase the captured events
+. /etc/common.sh
+L=/tmp/honeypot/events.log
+
+[ "$MODE" = honeypot ] || { echo "Not in honeypot mode (MODE=$MODE)."; exit 1; }
+
+all() { cat "$L.0" "$L" 2>/dev/null; }
+count() { all | wc -l; }
+
+case "${1:-summary}" in
+	summary)
+		echo "Honeypot trap $HP_TRAP_IP, decoy ports: $HP_PORTS"
+		echo "Wi-Fi trap: $([ "$HP_WIFI" = 1 ] && echo "open SSID '$HP_WIFI_SSID'" || echo off)"
+		echo "Events captured: $(count)   (log $(all | wc -c) bytes, cap ${HP_MAXLOG:-262144})"
+		echo "Sources seen: $(all | sed -n 's/.*src=\([0-9.]*\):.*/\1/p' | sort -u | wc -l)"
+		echo "--- last 5 ---"
+		all | tail -5 ;;
+	log)   all | tail -${2:-40} ;;
+	watch) echo "(Ctrl-C to stop)"; : > "$L.follow" 2>/dev/null; tail -f "$L" ;;
+	stats)
+		echo "By decoy port:"
+		all | sed -n 's/.*dport=\([0-9]*\) .*/\1/p' | sort | uniq -c | sort -rn
+		echo "By source address:"
+		all | sed -n 's/.*src=\([0-9.]*\):.*/\1/p' | sort | uniq -c | sort -rn ;;
+	clear) rm -f "$L" "$L.0"; echo "Capture log cleared." ;;
+	*) echo "usage: hp [summary|log [N]|watch|stats|clear]" ;;
+esac

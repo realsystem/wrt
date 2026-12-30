@@ -1,0 +1,15 @@
+#!/bin/sh
+. /etc/common.sh
+echo "$HOSTNAME  mode=$MODE  $(uptime)"
+free | sed -n 1,2p
+for i in br-lan $TRAP_IF $WAN_IF wl0; do
+	a=$(ifconfig $i 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p')
+	[ -n "$a" ] && echo "$i $a"
+done
+route -n | awk '$1=="0.0.0.0"{print "gateway " $2}'
+if [ "$MODE" = honeypot ]; then
+	hp summary
+else
+	echo "Wi-Fi: $([ "$WIFI" = 1 ] && echo "on, $WIFI_SSID ($WIFI_SECURITY, zone $WIFI_ZONE)" || echo off)"
+fi
+cfg status

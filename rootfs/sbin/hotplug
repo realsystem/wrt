@@ -1,0 +1,10 @@
+#!/bin/sh
+# Called by the kernel. Only the two buttons matter on this router.
+[ "$1" = button ] || exit 0
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+[ -e /tmp/.booting ] && { [ "$BUTTON" = reset ] && : > /tmp/.defaults; exit 0; }
+[ "$ACTION" = released ] || exit 0
+case "$BUTTON" in
+	reset) if [ "${SEEN:-0}" -ge 5 ]; then cfg reset; reboot; fi ;;
+	ses) grep -q '^WIFI_BUTTON=1' /tmp/cfg/router.conf && wifi toggle >/dev/null 2>&1 ;;
+esac

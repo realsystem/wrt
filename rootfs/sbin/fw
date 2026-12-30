@@ -1,0 +1,109 @@
+#!/bin/sh
+# Firewall.  fw closed: drop everything.  fw open: normal rules.
+# Rules are loaded in one step; if that fails only SSH from the LAN is allowed.
+. /etc/common.sh
+
+closed() {
+	for c in INPUT FORWARD; do iptables -P $c DROP; iptables -F $c; done
+	iptables -t nat -F
+	iptables -A INPUT -i lo -j ACCEPT
+	echo 0 > /proc/sys/net/ipv4/ip_forward
+}
+
+rules() {
+	echo "*nat
+:PREROUTING ACCEPT
+:POSTROUTING ACCEPT
+:OUTPUT ACCEPT"
+	[ "$MODE" = ap ] || {
+		for f in $PORT_FORWARDS; do
+			IFS=: read proto port host hport <<E
+$f
+E
+			echo "-A PREROUTING -i $WAN_IF -p $proto --dport $port -j DNAT --to-destination $host:$hport"
+		done
+		echo "-A POSTROUTING -o $WAN_IF -j MASQUERADE"
+	}
+	echo "COMMIT
+*filter
+:INPUT DROP
+:FORWARD DROP
+:OUTPUT ACCEPT
+-A INPUT -i lo -j ACCEPT
+-A INPUT -m state --state INVALID -j DROP
+-A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
+-A INPUT -i br-lan -p icmp --icmp-type echo-request -j ACCEPT
+-A INPUT -i br-lan -p tcp --dport 22 --syn -m limit --limit 10/minute --limit-burst 10 -j ACCEPT"
+	[ "$MODE" = ap ] || {
+		echo "-A INPUT -i br-lan -p udp --dport 53 -j ACCEPT
+-A INPUT -i br-lan -p tcp --dport 53 -j ACCEPT
+-A INPUT -i br-lan -p udp --sport 68 --dport 67 -j ACCEPT"
+		[ $GUEST = 1 ] && echo "-A INPUT -i wl0 -d $GUEST_IP -p udp --dport 53 -j ACCEPT
+-A INPUT -i wl0 -d $GUEST_IP -p tcp --dport 53 -j ACCEPT
+-A INPUT -i wl0 -p udp --sport 68 --dport 67 -j ACCEPT"
+		[ "$WAN_PROTO" = dhcp ] && echo "-A INPUT -i $WAN_IF -p udp --sport 67 --dport 68 -j ACCEPT"
+		[ "$WAN_PING" = 1 ] && echo "-A INPUT -i $WAN_IF -p icmp --icmp-type echo-request -m limit --limit 5/second -j ACCEPT"
+		echo "-A INPUT -i br-lan -j REJECT --reject-with icmp-port-unreachable
+-A FORWARD -m state --state INVALID -j DROP
+-A FORWARD -o $WAN_IF -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+-A FORWARD -m state --state ESTABLISHED,RELATED -j ACCEPT
+-A FORWARD -i br-lan -o $WAN_IF -j ACCEPT"
+		[ $GUEST = 1 ] && {
+			# Guests reach the internet, not private networks upstream.
+			for n in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+				echo "-A FORWARD -i wl0 -d $n -j DROP"
+			done
+			echo "-A FORWARD -i wl0 -o $WAN_IF -j ACCEPT"
+		}
+		for f in $PORT_FORWARDS; do
+			IFS=: read proto port host hport <<E
+$f
+E
+			echo "-A FORWARD -i $WAN_IF -o br-lan -p $proto -d $host --dport $hport -j ACCEPT"
+		done
+	}
+	echo COMMIT
+}
+
+honeypot_rules() {
+	# Air-gapped trap. Management SSH on the switch LAN ports only; the trap
+	# address answers only its decoy ports; nothing is ever forwarded, so an
+	# attacker on the trap can reach neither the management LAN nor the internet.
+	echo "*nat
+:PREROUTING ACCEPT
+:POSTROUTING ACCEPT
+:OUTPUT ACCEPT
+COMMIT
+*filter
+:INPUT DROP
+:FORWARD DROP
+:OUTPUT ACCEPT
+-A INPUT -i lo -j ACCEPT
+-A INPUT -m state --state INVALID -j DROP
+-A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
+-A INPUT -i br-lan -p icmp --icmp-type echo-request -j ACCEPT
+-A INPUT -i br-lan -p tcp --dport 22 --syn -m limit --limit 10/minute --limit-burst 10 -j ACCEPT
+-A INPUT -i $TRAP_IF -p udp --sport 68 --dport 67 -j ACCEPT
+-A INPUT -i $TRAP_IF -d $HP_TRAP_IP -p udp --dport 53 -j ACCEPT
+-A INPUT -i $TRAP_IF -d $HP_TRAP_IP -p tcp --dport 53 -j ACCEPT"
+	for p in $HP_PORTS; do
+		echo "-A INPUT -i $TRAP_IF -d $HP_TRAP_IP -p tcp --dport ${p%%:*} --syn -m limit --limit 60/minute --limit-burst 60 -j ACCEPT"
+	done
+	echo "COMMIT"
+}
+
+case "$1" in
+	closed) closed ;;
+	show) [ "$MODE" = honeypot ] && honeypot_rules || rules ;;
+	*)
+		if { [ "$MODE" = honeypot ] && honeypot_rules || rules; } | iptables-restore; then
+			[ -f /tmp/cfg/firewall.extra ] && . /tmp/cfg/firewall.extra
+			[ "$MODE" = router ] && echo 1 > /proc/sys/net/ipv4/ip_forward || echo 0 > /proc/sys/net/ipv4/ip_forward
+		else
+			closed
+			iptables -A INPUT -i br-lan -p tcp --dport 22 -j ACCEPT
+			iptables -A INPUT -m state --state ESTABLISHED -j ACCEPT
+			logger -s -t fw "RULES FAILED TO LOAD: forwarding is off, only LAN SSH is open"
+			exit 1
+		fi ;;
+esac

@@ -1,0 +1,60 @@
+#!/bin/sh
+# Keep /tmp/cfg in flash. Two 64 KiB slots at the end of the spare partition
+# are written alternately, so losing power while saving keeps the older copy.
+# Slot: 64-byte header "WRTCFG1 <sequence> <length> <md5>", then a .tar.gz.
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+BS=65536
+
+n=$(sed -n 's/^mtd\([0-9]*\): .*"rootfs_data"$/\1/p' /proc/mtd 2>/dev/null)
+size=$(sed -n 's/^mtd[0-9]*: \([0-9a-f]*\) .*"rootfs_data"$/\1/p' /proc/mtd 2>/dev/null)
+blocks=$(( 0x${size:-0} / BS ))
+for dev in /dev/mtdblock/$n /dev/mtdblock$n; do [ -b "$dev" ] && break; done
+if [ $blocks -ge 2 ]; then slots="$((blocks - 1)) $((blocks - 2))"
+elif [ $blocks -eq 1 ]; then slots=0
+else slots=; fi
+
+# Print "sequence slot length" for each slot whose contents check out.
+valid() {
+	for s in $slots; do
+		set -- $(dd if=$dev bs=64 skip=$((s * 1024)) count=1 2>/dev/null | tr -cd 'A-Za-z0-9 ')
+		[ "$1" = WRTCFG1 ] && [ $# = 4 ] && [ "$3" -gt 0 ] && [ "$3" -le $((BS - 64)) ] || continue
+		[ "$(slot_data $s $3 | md5sum | cut -d' ' -f1)" = "$4" ] && echo "$2 $s $3"
+	done 2>/dev/null | sort -rn
+}
+slot_data() { dd if=$dev bs=64 skip=$(($1 * 1024 + 1)) count=1023 2>/dev/null | head -c $2; }
+
+case "$1" in
+load)
+	set -- $(valid)
+	[ -n "$1" ] || { echo "No saved settings"; exit 0; }
+	slot_data $2 $3 | tar xzf - -C /tmp && echo "Loaded settings #$1" ;;
+save)
+	[ -n "$slots" ] || { echo "No flash space for settings" >&2; exit 1; }
+	sh -n /tmp/cfg/router.conf || { echo "router.conf has a syntax error; not saved" >&2; exit 1; }
+	[ -s /tmp/cfg/ssh/authorized_keys ] || { echo "No SSH key in /tmp/cfg/ssh/authorized_keys; not saved (you would be locked out)" >&2; exit 1; }
+	head -c 64 /dev/urandom > /tmp/cfg/seed
+	set -- $(valid)
+	seq=$((${1:-0} + 1))
+	for s in $slots; do [ "$s" = "$2" ] || break; done
+	umask 077
+	tar czf /tmp/cfg.tgz -C /tmp cfg || exit 1
+	len=$(wc -c < /tmp/cfg.tgz)
+	[ $len -le $((BS - 64)) ] || { rm /tmp/cfg.tgz; echo "Settings are too large: $len bytes" >&2; exit 1; }
+	{
+		printf '%-63s\n' "WRTCFG1 $seq $len $(md5sum < /tmp/cfg.tgz | cut -d' ' -f1)"
+		cat /tmp/cfg.tgz
+	} > /tmp/cfg.img
+	dd if=/tmp/cfg.img of=$dev bs=$BS seek=$s 2>/dev/null
+	sync
+	rm -f /tmp/cfg.tgz /tmp/cfg.img
+	set -- $(valid)
+	[ "$1" = $seq ] || { echo "SAVE FAILED: flash contents do not verify" >&2; exit 1; }
+	echo "Saved settings #$seq" ;;
+reset)
+	for s in $slots; do dd if=/dev/zero of=$dev bs=64 seek=$((s * 1024)) count=1 2>/dev/null; done
+	sync
+	[ -z "$(valid)" ] && echo "Saved settings erased. Reboot to use the built-in ones." ;;
+status)
+	valid | while read a b c; do echo "settings #$a in slot $b, $c bytes"; done ;;
+*)	echo "usage: cfg save|load|reset|status" ;;
+esac

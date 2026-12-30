@@ -1,0 +1,5 @@
+# This is a Linux firmware project: store all text with LF line endings.
+* text=auto eol=lf
+*.png binary
+*.gz binary
+*.bz2 binary

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Runs on each boot until it can be removed persistently (the rootfs overlay is
+# in RAM on this image), so everything here must be safe to repeat.
+
+# Keep the CFE TFTP window open: this is the recovery path after a bad flash.
+if [ "$(nvram get boot_wait)" != "on" ]; then
+	nvram set boot_wait=on
+	nvram commit
+fi
+
+# OpenWrt 10.03.1 assumes WAN is switch port 0. Boards differ, so prefer the
+# port layout the bootloader recorded in NVRAM ("*" marks the default PVID).
+for n in 0 1; do
+	ports=$(nvram get vlan${n}ports | tr -d '*')
+	[ -n "$ports" ] && uci set network.eth0_${n}.ports="$ports"
+done
+:

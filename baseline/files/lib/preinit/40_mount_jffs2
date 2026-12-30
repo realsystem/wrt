@@ -1,0 +1,7 @@
+#!/bin/sh
+# Overrides the stock script: the few free erase blocks on 2 MB flash cannot
+# hold a JFFS2 overlay, so never mount one. 70_pivot_jffs2_root still calls
+# jffs2_not_mounted, which must therefore exist and succeed.
+jffs2_not_mounted() {
+	return 0
+}
